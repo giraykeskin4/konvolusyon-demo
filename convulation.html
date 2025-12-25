@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>İnteraktif Konvolüsyon Simülasyonu</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background-color: #f4f4f9; text-align: center; padding: 20px; }
+        h2 { color: #333; }
+        .controls { background: white; padding: 15px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); display: inline-block; margin-bottom: 20px; }
+        input { padding: 5px; width: 150px; text-align: center; font-size: 16px; border: 1px solid #ddd; border-radius: 4px; }
+        button { padding: 8px 15px; cursor: pointer; background-color: #007bff; color: white; border: none; border-radius: 4px; font-size: 14px; transition: 0.3s; }
+        button:hover { background-color: #0056b3; }
+        button.reset { background-color: #dc3545; }
+        button.reset:hover { background-color: #a71d2a; }
+        canvas { background: #fff; box-shadow: 0 4px 6px rgba(0,0,0,0.1); border-radius: 4px; margin-top: 10px; }
+        .legend { font-size: 14px; margin-top: 5px; color: #555; }
+        .info { color: #666; font-size: 12px; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+    <h2>Ayrık Zamanlı Konvolüsyon (Discrete-Time Convolution)</h2>
+    <p>y[n] = x[k] * h[n-k]</p>
+
+    <div class="controls">
+        <label>x[n] (Giriş): </label>
+        <input type="text" id="inputX" value="1, 2, 3, 1">
+        <br><br>
+        <label>h[n] (Dürtü): </label>
+        <input type="text" id="inputH" value="1, 1, 1">
+        <br><br>
+        <button onclick="initSimulation()">Verileri Güncelle & Başlat</button>
+        <button class="reset" onclick="togglePause()">Durdur / Devam Et</button>
+    </div>
+
+    <br>
+    <canvas id="convCanvas" width="800" height="500"></canvas>
+    
+    <div class="legend">
+        <span style="color:blue">● Mavi: x[k] (Sabit)</span> | 
+        <span style="color:red">■ Kırmızı: h[n-k] (Kayan)</span> | 
+        <span style="color:green">● Yeşil: y[n] (Sonuç)</span> |
+        <span style="background:yellow; padding:0 5px;">Sarı Alan: Çarpım Bölgesi</span>
+    </div>
+
+<script>
+    const canvas = document.getElementById('convCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    let x = [];
+    let h = [];
+    let y = [];
+    let animationId;
+    let step = 0;
+    let isPaused = false;
+    let speed = 1500; // Milisaniye cinsinden hız (Yavaş olması iyidir)
+    let lastTime = 0;
+
+    // Koordinat Ayarları
+    const margin = 50;
+    const width = canvas.width - 2 * margin;
+    const height = canvas.height - 2 * margin;
+    const graphH = height / 2; // İki grafik var (üst ve alt)
+
+    function parseInput(id) {
+        return document.getElementById(id).value.split(',').map(Number);
+    }
+
+    function calculateConvolution(x, h) {
+        const N = x.length;
+        const M = h.length;
+        const yLen = N + M - 1;
+        const res = new Array(yLen).fill(0);
+        for (let n = 0; n < yLen; n++) {
+            for (let k = 0; k < N; k++) {
+                if (n - k >= 0 && n - k < M) {
+                    res[n] += x[k] * h[n - k];
+                }
+            }
+        }
+        return res;
+    }
+
+    function drawStem(ctx, k, val, color, shape, offsetX, offsetY, scaleX, scaleY) {
+        const px = offsetX + k * scaleX;
+        const py_base = offsetY;
+        const py_top = offsetY - val * scaleY;
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px, py_base);
+        ctx.lineTo(px, py_top);
+        ctx.stroke();
+
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        if (shape === 'circle') {
+            ctx.arc(px, py_top, 5, 0, Math.PI * 2);
+        } else {
+            ctx.rect(px - 5, py_top - 5, 10, 10);
+        }
+        ctx.fill();
+        
+        // Değeri yaz
+        ctx.fillStyle = "#333";
+        ctx.font = "12px Arial";
+        ctx.fillText(val.toFixed(1), px + 5, py_top - 5);
+    }
+
+    function drawAxis(offsetY, startX, endX) {
+        ctx.strokeStyle = "#888";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(margin, offsetY);
+        ctx.lineTo(canvas.width - margin, offsetY);
+        ctx.stroke();
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const totalLen = x.length + h.length - 1;
+        const minIdx = -h.length;
+        const maxIdx = x.length + h.length;
+        const scaleX = width / (maxIdx - minIdx);
+        const scaleY = 40; // Genlik ölçeği
+        
+        // Shift amount 'n' calculation for simulation
+        // Simülasyon n=0'dan değil, h'nin x'e değmeye başladığı yerden başlar
+        let currentN = step - h.length + 1;
+
+        // --- ÜST GRAFİK: Slayt İşlemi ---
+        const topOriginY = margin + graphH / 2 + 50;
+        const topOriginX = margin + Math.abs(minIdx) * scaleX;
+
+        drawAxis(topOriginY, 0, width);
+        ctx.fillStyle = "#333";
+        ctx.fillText("Flip & Slide (Çarp ve Topla)", margin, margin + 10);
+
+        // x[k] Çiz (Sabit - Mavi)
+        for (let k = 0; k < x.length; k++) {
+            drawStem(ctx, k, x[k], 'blue', 'circle', topOriginX, topOriginY, scaleX, scaleY);
+        }
+
+        // h[n-k] Çiz (Kayan - Kırmızı)
+        // Matematiksel olarak: h'yi ters çevir ve n kadar kaydır
+        const h_flipped = [...h].reverse();
+        let currentSum = 0;
+        
+        // Highlight alanı (Sarı)
+        let overlapStart = Math.max(0, currentN - h.length + 1);
+        let overlapEnd = Math.min(x.length - 1, currentN); 
+        // Basit dikdörtgen highlight
+        // Hangi aralıkta örtüşme var?
+        // h'nin x eksenindeki konumu: [currentN - h.length + 1, currentN]
+        
+        const h_start_idx = currentN - (h.length - 1);
+        
+        for (let i = 0; i < h_flipped.length; i++) {
+            let k_pos = h_start_idx + i; // Bu h[n-k]'nın x eksenindeki konumu
+            drawStem(ctx, k_pos, h_flipped[i], 'rgba(255,0,0,0.6)', 'square', topOriginX, topOriginY, scaleX, scaleY);
+            
+            // Eğer x ile çakışıyorsa (0 ile x.length-1 arasında ise)
+            if (k_pos >= 0 && k_pos < x.length) {
+                // Çarpımı hesapla
+                let prod = x[k_pos] * h_flipped[i];
+                currentSum += prod;
+                
+                // Sarı kutu çiz
+                ctx.fillStyle = "rgba(255, 255, 0, 0.3)";
+                ctx.fillRect(topOriginX + k_pos * scaleX - 10, topOriginY - 150, 20, 150);
+            }
+        }
+
+        // --- ALT GRAFİK: Sonuç ---
+        const bottomOriginY = canvas.height - margin - 50;
+        drawAxis(bottomOriginY, 0, width);
+        ctx.fillStyle = "#333";
+        ctx.fillText(`Sonuç y[n] (Şu anki Toplam: ${currentSum})`, margin, topOriginY + 60);
+
+        for (let n = 0; n < y.length; n++) {
+            // Sadece şu ana kadar hesaplanmış olanları göster
+            if (n - h.length + 1 <= currentN) {
+                let color = (n === step) ? 'green' : 'rgba(0,128,0,0.4)';
+                let val = (n === step) ? currentSum : y[n]; // Animasyon sırasında anlık toplamı göster
+                if(n < step) val = y[n]; // Geçmiş değerler sabit kalsın
+                if(n > step) val = 0;
+
+                drawStem(ctx, n, val, color, 'circle', topOriginX, bottomOriginY, scaleX, scaleY);
+            }
+        }
+    }
+
+    function loop(timestamp) {
+        if (!lastTime) lastTime = timestamp;
+        const elapsed = timestamp - lastTime;
+
+        if (!isPaused && elapsed > speed) {
+            step++;
+            if (step >= x.length + h.length) {
+                step = 0; // Başa sar
+                // isPaused = true; // İstersen sonda dursun
+            }
+            lastTime = timestamp;
+            draw();
+        } else if (isPaused) {
+            lastTime = timestamp; // Duraklatıldığında zamanı güncelleme
+        }
+        
+        if(elapsed <= speed && !isPaused) {
+             // Ara karelerde çizim gerekmez, basit tutuyoruz
+        } else if (isPaused) {
+            draw(); // Pause modunda yeniden çizim (resize vs için)
+        }
+
+        animationId = requestAnimationFrame(loop);
+    }
+
+    function togglePause() {
+        isPaused = !isPaused;
+    }
+
+    function initSimulation() {
+        x = parseInput('inputX');
+        h = parseInput('inputH');
+        y = calculateConvolution(x, h);
+        step = 0;
+        isPaused = false;
+        draw();
+    }
+
+    // Başlangıç
+    initSimulation();
+    animationId = requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
